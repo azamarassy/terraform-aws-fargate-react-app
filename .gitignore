@@ -1,0 +1,54 @@
+# tfstateファイル（terraform配下すべて）
+**/*.tfstate
+**/*.tfstate.*
+
+# tfvarsファイル（環境変数など）
+**/*.tfvars
+**/*.tfvars.json
+
+# .terraformディレクトリ（全階層）
+**/.terraform/
+
+# 状態ファイル管理用ファイル
+/terraform/.terraform.lock.hcl
+
+# envsディレクトリ
+**/envs/
+
+# overrideファイル
+terraform/override.tf
+terraform/override.tf.json
+terraform/*_override.tf
+terraform/*_override.tf.json
+
+# 共通: Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 共通: 環境ファイル
+.env
+**/.env
+frontend/.env
+
+# 共通: Docker
+*.local
+docker-compose.override.yml
+
+# フロントエンド: React build
+frontend/build/
+
+# バックエンド: ビルド成果物 (例があれば)
+backend/build/
+
+**/node_modules/
+package-lock.json
+**/package-lock.json
+
+# 画像フォルダ
+images/
+
+# git
+.gitattributes

@@ -1,0 +1,17 @@
+{
+  "id": {
+    "S": "1"
+  },
+  "title": {
+    "S": "バナナ"
+  },
+  "price": {
+    "S": "100"
+  },
+  "description": {
+    "S": "バナナ。"
+  },
+  "image_key": {
+    "S": "images/banana.jpg"
+  }
+}

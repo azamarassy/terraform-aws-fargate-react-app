@@ -1,0 +1,61 @@
+name: CI/CD Pipeline for Infrastructure
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - 'backend/**' # backend ディレクトリ以外の変更があった場合のみ実行
+      - 'frontend/**' # frontend ディレクトリ以外の変更があった場合のみ実行
+
+env:
+  # ワークフロー全体で利用するSecretsをenvとして定義
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  ECR_REPOSITORY_NAME: ${{ secrets.ECR_REPOSITORY_NAME }}
+  # Terraform状態管理用のS3バケット名とDynamoDBテーブル名
+  TFSTATE_S3_BUCKET_NAME: ${{ secrets.TFSTATE_S3_BUCKET_NAME }}
+  TFSTATE_DYNAMODB_TABLE_NAME: ${{ secrets.TFSTATE_DYNAMODB_TABLE_NAME }}
+
+jobs:
+  deploy_infrastructure:
+    name: Update All Infrastructure
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write   # ← OIDC に必須
+      contents: read     
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # --- OIDC を用いた AWS 認証 ---
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsDeployRole
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init
+        working-directory: ./terraform
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ env.TFSTATE_S3_BUCKET_NAME }}" \
+            -backend-config="dynamodb_table=${{ env.TFSTATE_DYNAMODB_TABLE_NAME }}" \
+            -backend-config="key=dev/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+
+      - name: Terraform Apply
+        working-directory: ./terraform
+        env:
+          TF_VAR_aws_region: ${{ env.AWS_REGION }}
+          TF_VAR_aws_account_id: ${{ secrets.AWS_ACCOUNT_ID }}
+          TF_VAR_alb_ingress_source_ip: ${{ secrets.ALB_INGRESS_SOURCE_IP }}
+          TF_VAR_s3_web_bucket_access_ip: ${{ secrets.S3_WEB_BUCKET_ACCESS_IP }}
+          TF_VAR_web_bucket_name: ${{ secrets.WEB_BUCKET_NAME }}
+          TF_VAR_storage_bucket_name: ${{ secrets.STORAGE_BUCKET_NAME }}
+        run: |
+          terraform apply -auto-approve

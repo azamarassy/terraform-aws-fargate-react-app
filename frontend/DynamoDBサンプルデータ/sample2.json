@@ -1,0 +1,17 @@
+{
+  "id": {
+    "S": "2"
+  },
+  "title": {
+    "S": "リンゴ"
+  },
+  "price": {
+    "N": "150"
+  },
+  "description": {
+    "S": "リンゴ。"
+  },
+  "image_key": {
+    "S": "images/apple.jpg"
+  }
+}

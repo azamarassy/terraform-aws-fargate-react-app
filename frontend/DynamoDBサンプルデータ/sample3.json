@@ -1,0 +1,17 @@
+{
+  "id": {
+    "S": "3"
+  },
+  "title": {
+    "S": "オレンジ"
+  },
+  "price": {
+    "N": "200"
+  },
+  "description": {
+    "S": "オレンジ。"
+  },
+  "image_key": {
+    "S": "images/orange.jpg"
+  }
+}

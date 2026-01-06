@@ -1,0 +1,15 @@
+aws_region = 
+project_name = 
+environment = 
+s3_static_site_bucket_name = 
+s3_storage_bucket_name = 
+dynamodb_table_name = 
+lambda_function_name = 
+api_gateway_name = 
+static_site_allowed_ip = 
+account_id = 
+lambda_handler =
+lambda_runtime = 
+api_gateway_cors_origin = 
+s3_bucket = 
+s3_key    = 

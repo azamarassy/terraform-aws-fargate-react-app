@@ -1,0 +1,163 @@
+name: CI/CD Pipeline for Web Application
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'backend/**' # backend ディレクトリ内の変更があった場合のみ実行
+      - 'frontend/**' # frontend ディレクトリ内の変更があった場合のみ実行
+
+env:
+  # ワークフロー全体で利用するSecretsをenvとして定義
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  ECR_REPOSITORY_NAME: ${{ secrets.ECR_REPOSITORY_NAME }}
+  # Terraform状態管理用のS3バケット名とDynamoDBテーブル名
+  TFSTATE_S3_BUCKET_NAME: ${{ secrets.TFSTATE_S3_BUCKET_NAME }}
+  TFSTATE_DYNAMODB_TABLE_NAME: ${{ secrets.TFSTATE_DYNAMODB_TABLE_NAME }}
+
+jobs:
+  update_application:
+    name: Update Application (App-Only Deployment)
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write   # ← OIDC に必須
+      contents: read   
+      
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # --- OIDC を用いた AWS 認証 ---
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsDeployRole
+          aws-region: ${{ env.AWS_REGION }}
+
+      # --- 1. インフラ情報取得 ---
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init (Stateファイルの読み込み)
+        working-directory: ./terraform
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ env.TFSTATE_S3_BUCKET_NAME }}" \
+            -backend-config="dynamodb_table=${{ env.TFSTATE_DYNAMODB_TABLE_NAME }}" \
+            -backend-config="key=dev/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+
+      - name: Get infrastructure info from Terraform State
+        id: get_infra
+        working-directory: ./terraform
+        run: |
+          ALB_DNS=$(terraform output -raw alb_dns_name)
+          ECR_URL=$(terraform output -raw ecr_repository_url)
+          ECS_CLUSTER=$(terraform output -raw ecs_cluster_name)
+          ECS_SERVICE=$(terraform output -raw ecs_service_name)
+          TASK_FAMILY=$(terraform output -raw ecs_task_definition_family)
+          
+          echo "ALB_DNS_NAME=$ALB_DNS" >> $GITHUB_OUTPUT
+          echo "ECR_REPOSITORY_URL=$ECR_URL" >> $GITHUB_OUTPUT
+          echo "ECS_CLUSTER_NAME=$ECS_CLUSTER" >> $GITHUB_OUTPUT
+          echo "ECS_SERVICE_NAME=$ECS_SERVICE" >> $GITHUB_OUTPUT
+          echo "TASK_DEFINITION_FAMILY=$TASK_FAMILY" >> $GITHUB_OUTPUT
+          
+      # --- 2. Docker Build & Push ---
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+        
+      - name: Set image version tag
+        id: set_image_tag
+        run: |
+          IMAGE_TAG="v1.0.${{ github.run_number }}"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      - name: Build, tag, and push image to Amazon ECR
+        env:
+          ECR_REGISTRY_URL: ${{ steps.get_infra.outputs.ECR_REPOSITORY_URL }}
+          VERSIONED_IMAGE_TAG: ${{ steps.set_image_tag.outputs.IMAGE_TAG }}
+        run: |
+          docker build -t $ECR_REGISTRY_URL:$VERSIONED_IMAGE_TAG ./backend
+          docker tag $ECR_REGISTRY_URL:$VERSIONED_IMAGE_TAG $ECR_REGISTRY_URL:latest
+          docker push $ECR_REGISTRY_URL:$VERSIONED_IMAGE_TAG
+          docker push $ECR_REGISTRY_URL:latest
+          
+      # --- 3. Frontend Build & S3 Sync ---
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install frontend dependencies
+        working-directory: ./frontend
+        run: npm install
+
+      - name: Create .env.production
+        working-directory: ./frontend
+        run: |
+          echo "REACT_APP_API_URL=http://${{ steps.get_infra.outputs.ALB_DNS_NAME }}" > .env.production
+          cat .env.production
+
+      - name: Build frontend
+        working-directory: ./frontend
+        run: npm run build
+
+      - name: Sync static website to S3
+        run: |
+          aws s3 sync ./frontend/build s3://${{ secrets.WEB_BUCKET_NAME }} --delete
+
+      # --- 4. ECS Task Definition の更新とデプロイ ---
+
+      # 現在のTask Definitionを取得
+      - name: Download current task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ steps.get_infra.outputs.TASK_DEFINITION_FAMILY }} \
+            --query taskDefinition > task-definition.json
+
+      # 新しいイメージタグに更新
+      - name: Update task definition with new image
+        id: update_task_def
+        env:
+          ECR_REGISTRY_URL: ${{ steps.get_infra.outputs.ECR_REPOSITORY_URL }}
+          VERSIONED_IMAGE_TAG: ${{ steps.set_image_tag.outputs.IMAGE_TAG }}
+        run: |
+          cat task-definition.json | \
+            jq --arg IMAGE "$ECR_REGISTRY_URL:$VERSIONED_IMAGE_TAG" \
+            '.containerDefinitions[0].image = $IMAGE' | \
+            jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' \
+            > new-task-definition.json
+          
+          cat new-task-definition.json
+
+      # 新しいTask Definitionを登録
+      - name: Register new task definition
+        id: register_task_def
+        run: |
+          TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://new-task-definition.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+          echo "TASK_DEFINITION_ARN=$TASK_DEF_ARN" >> $GITHUB_OUTPUT
+          echo "新しいTask Definition: $TASK_DEF_ARN"
+
+      # ECSサービスを新しいTask Definitionで更新
+      - name: Update ECS service with new task definition
+        run: |
+          aws ecs update-service \
+            --cluster ${{ steps.get_infra.outputs.ECS_CLUSTER_NAME }} \
+            --service ${{ steps.get_infra.outputs.ECS_SERVICE_NAME }} \
+            --task-definition ${{ steps.register_task_def.outputs.TASK_DEFINITION_ARN }} \
+            --force-new-deployment
+
+      # デプロイ完了を待機（オプション）
+      - name: Wait for service stability
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ steps.get_infra.outputs.ECS_CLUSTER_NAME }} \
+            --services ${{ steps.get_infra.outputs.ECS_SERVICE_NAME }}
+          echo "デプロイ完了！"
