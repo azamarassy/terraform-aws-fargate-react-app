@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read # リポジトリのチェックアウトのため
       pull-requests: write # PRコメント投稿のため (推奨)
-      id-token: write   # ← OIDC に必須
+      id-token: write   # OIDC に必須
 
     steps:
       - name: Checkout repository
